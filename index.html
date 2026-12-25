@@ -11,6 +11,7 @@ h1{font-size:22px;margin-bottom:8px}
 .bar{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:8px auto;max-width:520px}
 button{font:inherit;font-size:14px;padding:8px 11px;border:0;border-radius:6px;background:#6b4423;color:#fff;cursor:pointer}
 button:disabled{opacity:.4}
+[hidden]{display:none!important}
 button.on{background:#b4691f}
 .bar[hidden]{display:none}
 #board{width:min(96vw,70vh,480px);aspect-ratio:1;margin:8px auto;border-radius:50%;background:radial-gradient(circle,#d9a866,#a9743a);box-shadow:0 6px 18px #0005;display:grid;grid-template:repeat(7,1fr)/repeat(7,1fr);padding:7%}
@@ -38,6 +39,7 @@ button.on{background:#b4691f}
   <button id="hint">Tipp</button>
   <button id="step">Nächster Zug</button>
   <button id="auto">▶ Lösung abspielen</button>
+  <button id="back" hidden>⏪ Zurück zur Lösung</button>
 </div>
 <script>
 // ---------- Logik und Löser ----------
@@ -57,52 +59,64 @@ function engine(){
   const startPos=()=>cells.map((_,i)=>i!==center);
   const legal=(p,[f,o,t])=>p[f]&&p[o]&&!p[t];
   const apply=(p,[f,o,t])=>{const q=p.slice();q[f]=q[o]=false;q[t]=true;return q};
-  // 8 Drehungen/Spiegelungen, damit gleichwertige Stellungen nur einmal gesucht werden
-  const sym=[0,1,2,3,4,5,6,7].map(k=>cells.map(([r,c])=>{
-    if(k&4)[r,c]=[c,r];if(k&1)r=6-r;if(k&2)c=6-c;return at(r,c)}));
-  const key=p=>{let best='';for(const s of sym){let k='';for(let i=0;i<33;i++)k+=p[s[i]]?'1':'0';if(k>best)best=k}return best};
-  // Invariante: Zahl der Stifte je Diagonalklasse (mod 2). Ändert sich durch Züge nur gemeinsam.
-  const cls=p=>{const a=[0,0,0],b=[0,0,0];p.forEach((v,i)=>{if(v){const [r,c]=cells[i];a[(r+c)%3]^=1;b[(r-c+6)%3]^=1}});
+  // Schneller Löser: Stellung als Bitmaske, läuft in kleinen Häppchen (ohne Web Worker)
+  const N=33,val=p=>p.reduce((s,v,i)=>s+(v?2**i:0),0);
+  const M=jumps.map(([f,o,t])=>({j:[f,o,t],need:2**f+2**o,to:2**t}));
+  const has=(x,b)=>Math.floor(x/b)%2===1;
+  const rc=i=>cells[i];
+  // Pagoden-Funktionen: Ihr Wert kann durch Züge nie steigen. Damit werden Sackgassen früh erkannt.
+  const pagodas=[];
+  for(let a=0;a<2;a++)for(let b=0;b<2;b++){
+    const w=cells.map(([r,c])=>r%2===a&&c%2===b?1:0);
+    if(jumps.every(([f,o,t])=>w[f]+w[o]>=w[t]))pagodas.push(w);
+  }
+  // Diagonal-Invariante: ändert sich durch keinen Zug
+  const cls=p=>{const a=[0,0,0],b=[0,0,0];p.forEach((v,i)=>{if(v){const [r,c]=rc(i);a[(r+c)%3]^=1;b[(r-c+6)%3]^=1}});
     return [a[0]^a[1],a[1]^a[2],b[0]^b[1],b[1]^b[2]].join('')};
-  const single=i=>cells.map((_,j)=>i===j);
-  const dist=i=>Math.abs(cells[i][0]-3)+Math.abs(cells[i][1]-3);
-  // Züge von außen nach innen zuerst
-  const ordered=jumps.slice().sort((x,y)=>(dist(y[0])-dist(y[2]))-(dist(x[0])-dist(x[2])));
-  // targets: erlaubte Löcher für den letzten Stift
-  function search(start,targets,ms){
-    const want=cls(start);
-    targets=targets.filter(i=>cls(single(i))===want);
-    if(!targets.length)return {moves:null,proven:true};
-    const dead=new Set(),path=[],t0=Date.now();let n=0,timeout=false;
-    function dfs(p,count){
-      if(count===1)return targets.includes(p.indexOf(true));
-      if(timeout||(++n%500===0&&Date.now()-t0>ms)){timeout=true;return false}
-      const k=key(p);if(dead.has(k))return false;
-      for(const j of ordered){
-        if(!legal(p,j))continue;
-        path.push(j);
-        if(dfs(apply(p,j),count-1))return true;
+  function* search(p,targets){
+    const want=cls(p);
+    targets=targets.filter(i=>cls(cells.map((_,j)=>i===j))===want);
+    const sum=(w,q)=>w.reduce((s,v,i)=>s+(q[i]?v:0),0);
+    targets=targets.filter(i=>pagodas.every(w=>sum(w,p)>=w[i]));
+    if(!targets.length)return null;
+    // nur Pagoden, die für alle Ziele 1 sind, dürfen beschneiden
+    const use=pagodas.filter(w=>targets.every(i=>w[i]));
+    const goals=new Set(targets.map(i=>2**i)),dead=new Set();
+    let limit=3000,order=M.slice(),nodes,cut,total=0;
+    const path=[];
+    function* dfs(x,count,pg){
+      if(count===1)return goals.has(x);
+      if(dead.has(x))return false;
+      if(++total%3000===0)yield;
+      if(++nodes>limit){cut=true;return false}
+      for(const m of order){
+        const [f,o,t]=m.j;
+        if(!has(x,2**f)||!has(x,2**o)||has(x,m.to))continue;
+        const next=pg.map((v,k)=>v-use[k][f]-use[k][o]+use[k][t]);
+        if(next.some(v=>v<1))continue;
+        path.push(m.j);
+        if(yield* dfs(x-m.need+m.to,count-1,next))return true;
         path.pop();
+        if(cut)return false;
       }
-      if(!timeout)dead.add(k);
-      return false;
+      dead.add(x);return false;
     }
-    return dfs(start,start.filter(Boolean).length)?{moves:path,proven:true}:{moves:null,proven:!timeout};
+    // Bei Misserfolg neu starten mit anderer Zugreihenfolge
+    for(;;){
+      nodes=0;cut=false;path.length=0;
+      if(yield* dfs(val(p),p.filter(Boolean).length,use.map(w=>sum(w,p))))return path;
+      if(!cut)return null;
+      limit=Math.min(limit*1.3,200000);
+      for(let i=order.length-1;i>0;i--){const k=Math.floor(Math.random()*(i+1));[order[i],order[k]]=[order[k],order[i]]}
+    }
   }
-  // Erst Ziel Mitte, sonst irgendein Loch
-  function solve(p,ms=15000){
-    const a=search(p,[center],ms);
-    if(a.moves)return {...a,center:true};
-    const b=search(p,cells.map((_,i)=>i),ms);
-    return {...b,center:false};
-  }
-  return {cells,at,jumps,center,startPos,legal,apply,solve};
+  return {cells,at,jumps,center,startPos,legal,apply,search,val};
 }
 </script>
 <script>
 // ---------- Oberfläche ----------
 const E=engine(),$=id=>document.getElementById(id),holes=[];
-let pos,history,sel,solution,mark,timer,worker,busy=false;
+let pos,history,sel,solution,mark,timer,busy=false;
 
 for(let r=0;r<7;r++)for(let c=0;c<7;c++){
   const i=E.at(r,c),d=document.createElement('div');
@@ -113,7 +127,7 @@ const count=()=>pos.filter(Boolean).length;
 const say=t=>$('msg').textContent=t;
 const moves=()=>E.jumps.filter(j=>E.legal(pos,j));
 function stop(){clearInterval(timer);timer=null;$('auto').textContent='▶ Lösung abspielen'}
-function cancel(){if(worker){worker.terminate();worker=null}busy=false}
+function cancel(){job++;busy=false;$('back').hidden=true}
 function reset(){stop();cancel();pos=E.startPos();history=[];sel=mark=solution=null;say('Springe mit einem Stift über einen Nachbarn in ein leeres Loch. Ziel: nur ein Stift bleibt, am besten in der Mitte.');render()}
 function render(){
   holes.forEach((h,i)=>{
@@ -141,25 +155,52 @@ function tap(i){
   sel=pos[i]&&sel!==i?i:null;mark=null;render();
 }
 
-// ---------- Hilfemodus (Löser läuft im Hintergrund) ----------
-const src=`const E=(${engine})();onmessage=e=>postMessage(E.solve(e.data))`;
-function ensure(){
-  if(busy)return Promise.resolve(false);
-  if(solution)return Promise.resolve(solution.length>0);
-  if(count()===1||!moves().length)return Promise.resolve(false);
-  busy=true;say('Ich rechne … das kann ein paar Sekunden dauern.');
-  return new Promise(res=>{
-    worker=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
-    worker.onmessage=({data:r})=>{
-      cancel();
-      if(!r.moves){say(r.proven?'Von dieser Stellung aus bleibt mehr als ein Stift übrig. Geh mit „Zurück“ ein paar Züge zurück.':'In der Rechenzeit keine Lösung gefunden. Geh ein paar Züge zurück.');return res(false)}
-      solution=r.moves;
-      say(`Lösung gefunden: noch ${solution.length} Züge${r.center?'':' (letzter Stift nicht in der Mitte)'}.`);
-      res(true);
-    };
-    worker.postMessage(pos);
-  });
+// ---------- Hilfemodus ----------
+// Fertige Lösung vom Start aus (Sprungnummern), dadurch sofort verfügbar
+const START=[7,12,1,4,20,10,25,29,35,1,30,35,42,45,43,3,53,6,46,56,70,64,72,33,74,72,48,54,23,62,68];
+const known=new Map(); // Stellung -> restliche Lösung
+function remember(p,sol){let q=p;sol.forEach((j,k)=>{known.set(E.val(q),sol.slice(k));q=E.apply(q,j)})}
+remember(E.startPos(),START.map(n=>E.jumps[n]));
+let job=0;
+// rechnet in Häppchen, damit die Seite bedienbar bleibt
+function run(gen,ms,my){
+  const t0=Date.now();
+  return new Promise(res=>{(function slice(){
+    if(my!==job)return;
+    const end=Date.now()+40;let r;
+    do r=gen.next();while(!r.done&&Date.now()<end);
+    if(r.done)return res({moves:r.value,done:true});
+    const s=(Date.now()-t0)/1000;
+    if(s*1000>ms)return res({moves:null,done:false});
+    say(`Ich rechne … ${Math.round(s)} s`);setTimeout(slice,0);
+  })()});
 }
+async function ensure(){
+  if(busy)return false;
+  if(solution)return solution.length>0;
+  if(count()===1||!moves().length)return false;
+  let sol=known.get(E.val(pos))?.slice(),center=true,done=true;
+  if(!sol){
+    busy=true;const my=++job;
+    let r=await run(E.search(pos,[E.center]),8000,my);done=r.done;
+    if(!r.moves){center=false;r=await run(E.search(pos,E.cells.map((_,i)=>i)),8000,my);done=done&&r.done}
+    busy=false;sol=r.moves;
+  }
+  if(!sol){
+    say(done?'Von hier aus bleibt mehr als ein Stift übrig. Tippe auf „Zurück zur Lösung“.':'Hier finde ich keinen Weg. Tippe auf „Zurück zur Lösung“.');
+    $('back').hidden=false;return false;
+  }
+  if(center)remember(pos,sol);
+  solution=sol.slice();
+  say(`Lösung gefunden: noch ${solution.length} Züge${center?'':' (letzter Stift nicht in der Mitte)'}.`);
+  return true;
+}
+// geht so weit zurück, bis eine Stellung mit bekannter Lösung erreicht ist
+$('back').onclick=()=>{
+  stop();cancel();
+  while(history.length&&!known.has(E.val(pos)))pos=history.pop();
+  sel=mark=solution=null;$('back').hidden=true;render();say('Ab hier ist das Spiel wieder lösbar. Tippe auf „Tipp“.');
+};
 $('helpBtn').onclick=()=>{const h=$('help');h.hidden=!h.hidden;$('helpBtn').classList.toggle('on',!h.hidden);if(h.hidden){stop();cancel();mark=null;say('');render()}};
 $('hint').onclick=async()=>{if(await ensure()){sel=null;mark=solution[0];say(`Tipp: Springe vom grün umrandeten Stift ins gestrichelte Loch. Noch ${solution.length} Züge.`);render()}};
 $('step').onclick=async()=>{stop();if(await ensure())play(solution[0])};
