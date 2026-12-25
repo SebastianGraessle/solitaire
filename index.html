@@ -4,7 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Steck-Solitär</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#6b4423">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Solitär">
 <style>
+#player{margin:6px auto;font-size:14px}
+#name{font:inherit;font-size:16px;padding:6px 8px;border:1px solid #a9743a;border-radius:6px;width:11em;background:#fff;color:#3b2614}
+#scores{max-width:420px;margin:16px auto;font-size:14px}
+#scores h2{font-size:17px;margin-bottom:4px}
+table{width:100%;border-collapse:collapse}
+td,th{padding:4px 6px;border-bottom:1px solid #d9c5a3;text-align:left;overflow-wrap:anywhere}
+tr.me{background:#f0d9a8}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:system-ui,sans-serif;background:#f3ead9;color:#3b2614;text-align:center;padding:10px;user-select:none;-webkit-user-select:none}
 h1{font-size:22px;margin-bottom:8px}
@@ -27,6 +40,7 @@ button.on{background:#b4691f}
 </head>
 <body>
 <h1>Steck-Solitär</h1>
+<div id="player"><label>Spieler: <input id="name" maxlength="16" placeholder="Dein Name" autocomplete="off"></label></div>
 <div id="info"></div>
 <div id="board"></div>
 <div id="msg"></div>
@@ -40,6 +54,11 @@ button.on{background:#b4691f}
   <button id="step">Nächster Zug</button>
   <button id="auto">▶ Lösung abspielen</button>
   <button id="back" hidden>⏪ Zurück zur Lösung</button>
+</div>
+<div id="scores">
+  <h2>🏆 Top 10</h2>
+  <table><thead><tr><th>#</th><th>Name</th><th>Stifte</th><th>Zeit</th></tr></thead><tbody id="list"></tbody></table>
+  <p id="note">Weniger Stifte zählt mehr, bei Gleichstand die schnellere Zeit. ★ = letzter Stift in der Mitte. Spiele mit Hilfe zählen nicht.</p>
 </div>
 <script>
 // ---------- Logik und Löser ----------
@@ -128,7 +147,7 @@ const say=t=>$('msg').textContent=t;
 const moves=()=>E.jumps.filter(j=>E.legal(pos,j));
 function stop(){clearInterval(timer);timer=null;$('auto').textContent='▶ Lösung abspielen'}
 function cancel(){job++;busy=false;$('back').hidden=true}
-function reset(){stop();cancel();pos=E.startPos();history=[];sel=mark=solution=null;say('Springe mit einem Stift über einen Nachbarn in ein leeres Loch. Ziel: nur ein Stift bleibt, am besten in der Mitte.');render()}
+function reset(){stop();cancel();newRound();pos=E.startPos();history=[];sel=mark=solution=null;say('Springe mit einem Stift über einen Nachbarn in ein leeres Loch. Ziel: nur ein Stift bleibt, am besten in der Mitte.');render()}
 function render(){
   holes.forEach((h,i)=>{
     h.className='hole';
@@ -142,11 +161,11 @@ function render(){
   $('undo').disabled=!history.length;
 }
 function play(j){
-  history.push(pos);pos=E.apply(pos,j);sel=mark=null;
+  began=began||Date.now();history.push(pos);pos=E.apply(pos,j);sel=mark=null;
   if(solution&&solution[0].join()===j.join())solution.shift();else solution=null;
   say('');render();
-  if(count()===1){stop();say(pos[E.center]?'Perfekt gelöst! Der letzte Stift steht in der Mitte. 🎉':'Gewonnen, nur ein Stift übrig! 🎉')}
-  else if(!moves().length){stop();say(`Kein Zug mehr möglich, ${count()} Stifte übrig. Mit „Zurück“ kannst du es anders versuchen.`)}
+  if(count()===1){stop();say((pos[E.center]?'Perfekt gelöst! Der letzte Stift steht in der Mitte. 🎉':'Gewonnen, nur ein Stift übrig! 🎉')+record())}
+  else if(!moves().length){stop();say(`Kein Zug mehr möglich, ${count()} Stifte übrig.`+record())}
 }
 function tap(i){
   stop();cancel();
@@ -154,6 +173,32 @@ function tap(i){
   if(j)return play(j);
   sel=pos[i]&&sel!==i?i:null;mark=null;render();
 }
+
+// ---------- Name und Bestenliste (auf diesem Gerät gespeichert) ----------
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let scores=load('solitaer-scores',[]),game,helped,began;
+$('name').value=load('solitaer-name','');
+$('name').oninput=()=>save('solitaer-name',$('name').value.trim());
+const better=(a,b)=>a.pegs-b.pegs||b.mid-a.mid||a.time-b.time;
+const clock=s=>`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+function newRound(){game=Date.now()+Math.random();helped=false;began=0}
+function record(){
+  if(helped)return ' (Mit Hilfe, zählt nicht für die Top 10.)';
+  const e={game,name:$('name').value.trim()||'Ohne Name',pegs:count(),mid:count()===1&&pos[E.center]?1:0,time:Math.round((Date.now()-began)/1000)};
+  const old=scores.find(s=>s.game===game); // pro Spiel nur das beste Ergebnis
+  if(old&&better(old,e)<=0)return '';
+  scores=scores.filter(s=>s!==old).concat(e).sort(better).slice(0,10);
+  save('solitaer-scores',scores);showScores();
+  const i=scores.indexOf(e);return i<0?'':` Platz ${i+1} in der Top 10!`;
+}
+function showScores(){
+  const body=$('list');body.textContent='';
+  if(!scores.length)body.insertRow().insertCell().textContent='–';
+  scores.forEach((s,i)=>{const tr=body.insertRow();if(s.game===game)tr.className='me';
+    for(const t of [i+1,s.name,s.pegs+(s.mid?' ★':''),clock(s.time)])tr.insertCell().textContent=t});
+}
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
 
 // ---------- Hilfemodus ----------
 // Fertige Lösung vom Start aus (Sprungnummern), dadurch sofort verfügbar
@@ -177,6 +222,7 @@ function run(gen,ms,my){
 }
 async function ensure(){
   if(busy)return false;
+  helped=true;
   if(solution)return solution.length>0;
   if(count()===1||!moves().length)return false;
   let sol=known.get(E.val(pos))?.slice(),center=true,done=true;
@@ -197,6 +243,7 @@ async function ensure(){
 }
 // geht so weit zurück, bis eine Stellung mit bekannter Lösung erreicht ist
 $('back').onclick=()=>{
+  helped=true;
   stop();cancel();
   while(history.length&&!known.has(E.val(pos)))pos=history.pop();
   sel=mark=solution=null;$('back').hidden=true;render();say('Ab hier ist das Spiel wieder lösbar. Tippe auf „Tipp“.');
@@ -212,7 +259,7 @@ $('auto').onclick=async()=>{
 };
 $('new').onclick=reset;
 $('undo').onclick=()=>{if(!history.length)return;stop();cancel();pos=history.pop();sel=mark=solution=null;say('');render()};
-reset();
+reset();showScores();
 </script>
 </body>
 </html>
