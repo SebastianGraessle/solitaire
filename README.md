@@ -1,9 +1,7 @@
-# Solitaire
+# Steck-Solitär
 
-Klondike-Solitaire als einzelne HTML-Datei. `index.html` im Browser öffnen, fertig.
+Das Brettspiel mit den Holzstiften (33 Löcher) als einzelne HTML-Datei. `index.html` im Browser öffnen.
 
-- Karten antippen oder ziehen; dieselbe Karte zweimal antippen legt sie automatisch ab
-- 1 oder 3 Karten ziehen, Zurück, Neu starten
-- **Hilfe**: Tipp, nächster Zug, komplette Lösung anzeigen oder abspielen, garantiert lösbares Spiel
-
-Der Löser kennt auch die verdeckten Karten. Bei schwierigen Stellungen kann er innerhalb der Rechenzeit ohne Ergebnis bleiben.
+- Stift antippen, dann das Zielloch: der übersprungene Stift wird entfernt
+- Ziel: nur ein Stift bleibt, am besten in der Mitte
+- **Hilfe**: Tipp, nächster Zug oder komplette Lösung abspielen, auch aus der aktuellen Stellung
